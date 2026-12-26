@@ -10,14 +10,15 @@
 # ]
 # ///
 """Image to image from the command line: input images plus a prompt make a new image (the inputs are never
-modified). Runs Qwen-Image-Edit-2511 or Qwen-Image-2.1 through ComfyUI's API.
+modified). Runs Qwen-Image-Edit-2511, Qwen-Image-2.1 or Qwen-Image-2.1-Turbo through ComfyUI's API.
 
     ./img2img.py photo.jpg "把背景換成黃昏的海邊"
     ./img2img.py person.png shirt.png "讓圖1的人穿上圖2的襯衫" -n 4
     ./img2img.py photo.jpg "turn this into a watercolor painting" -m 2.1
+    ./img2img.py photo.jpg "turn this into a watercolor painting" -m 2.1-turbo
     ./img2img.py photo.jpg "..." --lora my_style.safetensors:0.8 -s 42 --into trips/kyoto --tag 夕陽 --tag 海邊
 
-Give the input images first (2511: up to 3, 2.1: up to 10), then the prompt. The first image sets the
+Give the input images first (2511: up to 3, 2.1 and 2.1-turbo: up to 10), then the prompt. The first image sets the
 output size. With several images, refer to them in the prompt as 圖1 / 圖2 (or image 1 / image 2).
 
 Single-frame PNG, JPEG and WebP files are uploaded as they are. Anything else is converted here to an
@@ -83,6 +84,7 @@ LIGHTNING = {
 }
 Q21 = {
     "unet": "qwen_image_2.1_int8_convrot.safetensors",
+    "turbo": "qwen_image_2.1_turbo_int8_convrot.safetensors",  # Qwen-Image-2.1-Turbo; the other files are shared
     "clip": "qwen3vl_8b_int8_convrot.safetensors",
     "vae": "qwen_image_2.1_vae_bf16.safetensors",
     "pe": "qwen3.5_9b_qwen_image_2.1_pe_i2i.int8_convrot.safetensors",
@@ -91,11 +93,16 @@ FETCH.update({  # this tool's model files -> the command that downloads each
     **dict.fromkeys([*EDIT_2511.values(), LIGHTNING["4"]], "uv run download_models.py 2511"),
     LIGHTNING["8"]: "uv run download_models.py 2511 --lightning 8",
     **dict.fromkeys([Q21["unet"], Q21["clip"], Q21["vae"]], "uv run download_models.py 2.1"),
+    Q21["turbo"]: "uv run download_models.py 2.1 --q21-variant turbo",
     Q21["pe"]: "uv run download_models.py 2.1 --prompt-enhancer i2i",
     "qwen-edit-skin-1.1.safetensors": "uv run download_models.py 2511 --skin-loras edit-skin",
     "Skin_Fix_rank64.safetensors": "uv run download_models.py 2511 --skin-loras skin-fix  # needs $CIVITAI_TOKEN",
 })
-MAX_IMAGES = {"2511": 3, "2.1": 10}  # 2.1: what its template exposes and its model card states
+MAX_IMAGES = {"2511": 3, "2.1": 10, "2.1-turbo": 10}  # 2.1: what its template exposes and its model card states
+# Qwen-Image-2.1-Turbo is distilled for these 8 steps: its model card gives no other schedule, and ComfyUI's turbo
+# template samples with exactly these sigmas.
+TURBO_STEPS = 8
+TURBO_SIGMAS = "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
 PE_TEMPLATE = "image_qwen_image_2_1_image_edit.json"  # ComfyUI's 2.1 edit template holds the enhancer's system prompt
 PACKAGES = {"websocket": "websocket-client", "PIL": "pillow", "pillow_heif": "pillow-heif",
             "pillow_jxl": "pillow-jxl-plugin", "rawpy": "rawpy"}  # module -> package, as the header lists them
@@ -111,16 +118,16 @@ class Request:
 
     images: list[Path | str]  # the inputs, or "@ID" for an image in rope; the first one sets the output size
     prompt: str
-    model: str = "2511"  # "2511" (Qwen-Image-Edit-2511) or "2.1" (Qwen-Image-2.1)
+    model: str = "2511"  # "2511" (Qwen-Image-Edit-2511), "2.1" (Qwen-Image-2.1) or "2.1-turbo" (its 8-step Turbo)
     count: int = 1  # -n: how many images, one seed each
     seed: int | None = None  # -s: the first image's seed; None picks one at random
     negative: str = ""  # only has an effect when cfg is above 1
-    steps: int | None = None
+    steps: int | None = None  # 2.1-turbo takes none but its own 8
     cfg: float | None = None
     lora: list[tuple[str, float] | str] = field(default_factory=list)  # ("style.safetensors", 0.8), or "style.safetensors:0.8"
     lightning: str | None = None  # 2511 only: "4", "8" or "off"; default "4"
-    resolution: int | None = None  # 2.1 only; default 1024
-    enhance: bool = False  # 2.1 only: the prompt enhancer
+    resolution: int | None = None  # 2.1 and 2.1-turbo only; default 1024
+    enhance: bool = False  # 2.1 and 2.1-turbo only: the prompt enhancer
     into: str | None = None  # the rope folder; default $IMG2IMG_INTO, else unfiled
     tags: list[str] = field(default_factory=list)
     note: str | None = None
@@ -149,7 +156,7 @@ class Request:
             raise ValueError("count must be at least 1")
         if r.model == "2511":
             if r.resolution is not None or r.enhance:
-                raise ValueError("resolution and enhance are for Qwen-Image-2.1 only (model 2.1)")
+                raise ValueError("resolution and enhance are for Qwen-Image-2.1 only (model 2.1 or 2.1-turbo)")
             r.lightning = "4" if self.lightning is None else str(self.lightning)
             if r.lightning not in (*LIGHTNING, "off"):
                 raise ValueError(f"lightning must be 4, 8 or off, not {r.lightning}")
@@ -162,7 +169,9 @@ class Request:
             r.resolution = 1024 if self.resolution is None else self.resolution
             if not 0 <= r.resolution <= 4096:
                 raise ValueError("resolution takes 0 to 4096")
-            r.steps = self.steps or 25
+            if r.model == "2.1-turbo" and self.steps not in (None, TURBO_STEPS):
+                raise ValueError(f"model 2.1-turbo has one schedule, of {TURBO_STEPS} steps; steps cannot change it")
+            r.steps = TURBO_STEPS if r.model == "2.1-turbo" else self.steps or 25
             r.cfg = 1.0 if self.cfg is None else float(self.cfg)
         return r
 
@@ -198,10 +207,14 @@ def build_2511(r: Request, images: list[str], seed: int) -> Graph:
 
 
 def build_21(r: Request, images: list[str], seed: int, system_prompt: str | None) -> Graph:
-    """ComfyUI template 'Qwen Image 2.1: Image Edit', flattened; the prompt enhancer only with --enhance."""
+    """ComfyUI template 'Qwen Image 2.1: Image Edit', flattened; the prompt enhancer only with --enhance. Model
+    2.1-turbo is the same graph with the Turbo model and, as in the template 'Qwen Image 2.1 Turbo: Image edit', a
+    sampler that follows the model's own 8-step schedule."""
     g = Graph()
+    turbo = r.model == "2.1-turbo"
     loads = [g.add("LoadImage", image=name) for name in images]
-    unet = g.add("UNETLoader", "loading the diffusion model", unet_name=Q21["unet"], weight_dtype="default")
+    unet = g.add("UNETLoader", "loading the diffusion model", unet_name=Q21["turbo" if turbo else "unet"],
+                 weight_dtype="default")
     model = add_loras(g, unet, r.lora)
     model = g.add("QwenImage21Cache", model=link(model), device="auto", dtype="default")
     clip = g.add("CLIPLoader", "loading the text encoder", clip_name=Q21["clip"], type="qwen_image", device="default")
@@ -220,9 +233,17 @@ def build_21(r: Request, images: list[str], seed: int, system_prompt: str | None
     enc = g.add("TextEncodeQwenImage21", "encoding the prompt and images", clip=link(clip), vae=link(vae),
                 prompt=prompt, negative_prompt=r.negative, resolution=r.resolution,
                 **{f"images.image_{i}": link(n) for i, n in enumerate(loads, start=1)})
-    sampled = g.add("KSampler", "sampling", model=link(model), seed=seed, steps=r.steps, cfg=r.cfg,
-                    sampler_name="euler", scheduler="simple", positive=link(enc, 0), negative=link(enc, 1),
-                    latent_image=link(enc, 2), denoise=1.0)  # the encoder's latent has image 1's size
+    if turbo:
+        noise = g.add("RandomNoise", noise_seed=seed)
+        guider = g.add("CFGGuider", model=link(model), positive=link(enc, 0), negative=link(enc, 1), cfg=r.cfg)
+        sampler = g.add("KSamplerSelect", sampler_name="euler")
+        sigmas = g.add("ManualSigmas", sigmas=TURBO_SIGMAS)
+        sampled = g.add("SamplerCustomAdvanced", "sampling", noise=link(noise), guider=link(guider),
+                        sampler=link(sampler), sigmas=link(sigmas), latent_image=link(enc, 2))
+    else:
+        sampled = g.add("KSampler", "sampling", model=link(model), seed=seed, steps=r.steps, cfg=r.cfg,
+                        sampler_name="euler", scheduler="simple", positive=link(enc, 0), negative=link(enc, 1),
+                        latent_image=link(enc, 2), denoise=1.0)  # the encoder's latent has image 1's size
     decoded = g.add("VAEDecode", "decoding", samples=link(sampled), vae=link(vae))
     g.image_out = g.add("PreviewImage", images=link(decoded))
     return g
@@ -310,19 +331,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("images", nargs="+", type=Path, metavar="IMAGE",
                    help="input images, or @ID for an image in rope; the first one sets the output size")
     p.add_argument("prompt", help="the edit to make, in Chinese or English")
-    p.add_argument("-m", "--model", choices=["2511", "2.1"], default="2511",
-                   help="Qwen-Image-Edit-2511 (default) or Qwen-Image-2.1")
+    p.add_argument("-m", "--model", choices=list(MAX_IMAGES), default="2511",
+                   help="Qwen-Image-Edit-2511 (default), Qwen-Image-2.1, or Qwen-Image-2.1-Turbo, its 8-step distillation")
     p.add_argument("-n", "--count", type=int, default=1, help="number of variations, one seed each (default 1)")
     p.add_argument("-s", "--seed", type=int, help="seed of the first variation (default: random, and printed)")
     p.add_argument("--negative", default="", help="negative prompt; only has an effect when cfg is above 1")
-    p.add_argument("--steps", type=int, help="sampling steps (default: 2511 uses 4 with Lightning, 40 without; 2.1 uses 25)")
-    p.add_argument("--cfg", type=float, help="guidance scale (default: 2511 uses 1 with Lightning, 4 without; 2.1 uses 1)")
+    p.add_argument("--steps", type=int, help="sampling steps (default: 2511 uses 4 with Lightning, 40 without; 2.1 uses 25; "
+                                                "2.1-turbo always takes its own 8)")
+    p.add_argument("--cfg", type=float, help="guidance scale (default: 2511 uses 1 with Lightning, 4 without; 2.1 and "
+                                                "2.1-turbo use 1)")
     p.add_argument("--lora", type=parse_lora, action="append", default=[], metavar="FILE[:STRENGTH]",
                    help="extra LoRA from models/loras, e.g. style.safetensors:0.8; repeatable")
     g = p.add_argument_group("Qwen-Image-Edit-2511 only")
     g.add_argument("--lightning", choices=["4", "8", "off"],
                    help="speed LoRA: 4-step (default), 8-step (download it first), or off for the full 40-step model")
-    g = p.add_argument_group("Qwen-Image-2.1 only")
+    g = p.add_argument_group("Qwen-Image-2.1 and 2.1-Turbo only")
     g.add_argument("--resolution", type=int, help="reference images are resized to about RxR pixels (default 1024); "
                                                   "0 keeps their own size, which is slow for large photos")
     g.add_argument("--enhance", action="store_true",
@@ -390,21 +413,23 @@ def main(argv: list[str]) -> int:
 REPLAY_LABELS = {"UNETLoader": "loading the diffusion model", "CLIPLoader": "loading the text encoder",
                  "TextGenerate": "enhancing the prompt", "TextEncodeQwenImageEditPlus": "encoding the prompt and images",
                  "TextEncodeQwenImage21": "encoding the prompt and images", "KSampler": "sampling",
-                 "VAEDecode": "decoding"}
+                 "SamplerCustomAdvanced": "sampling", "VAEDecode": "decoding"}
 
 
 def reseed(nodes: dict, seed: int) -> None:
-    """Puts `seed` into a recorded workflow: the sampler's, and the prompt enhancer's."""
+    """Puts `seed` into a recorded workflow: the sampler's (2.1-turbo: its noise node's), and the prompt enhancer's."""
     for node in nodes.values():
         if node["class_type"] == "KSampler":
             node["inputs"]["seed"] = seed
+        if node["class_type"] == "RandomNoise":
+            node["inputs"]["noise_seed"] = seed
         if node["class_type"] == "TextGenerate" and "sampling_mode.seed" in node["inputs"]:
             node["inputs"]["sampling_mode.seed"] = seed
 
 
 def replay_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--rerun-enhancer", action="store_true",
-                   help="2.1 with --enhance: let the prompt enhancer write the prompt again, instead of reusing what "
+                   help="2.1 and 2.1-turbo with --enhance: let the prompt enhancer write the prompt again, instead of reusing what "
                         "it wrote then (it samples, so the result will differ)")
 
 

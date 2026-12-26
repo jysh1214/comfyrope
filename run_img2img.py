@@ -20,7 +20,7 @@ BASE = img2img.Request(
     count=1,  # images per combination, one seed each from `seed`
     seed=42,
     into="tests/skin",  # the prefix of the rope folders: into_model_loras, see folder()
-    resolution=1024,  # 2.1 scales the reference images to about this many pixels a side; 0 keeps their size.
+    resolution=1024,  # 2.1 and 2.1-turbo scale the reference images to about this many pixels a side; 0 keeps their size.
     #                   2511 has no such setting, so batch() leaves it out of 2511's requests
     # the rest, with their defaults: negative="", steps=None, cfg=None, enhance=False, tags=[], note=None
 )
@@ -30,6 +30,7 @@ BASE = img2img.Request(
 LORAS = {  # model -> its LoRAs, name[:strength] as on the command line (.safetensors implied); [] for plain only
     "2511": ["qwen-edit-skin-1.1", "Skin_Fix_rank64:0.7"],
     "2.1": [],
+    "2.1-turbo": [],  # Qwen-Image-2.1-Turbo: 8 steps; delete the line to leave it out
 }
 LIGHTNING = ["4", "8"]  # 2511 only
 TRIGGERS = {  # LoRA name (no strength, no .safetensors) -> the prompt its author asks for; added for that LoRA
@@ -74,7 +75,7 @@ def batch():
     """The requests, one per combination, each BASE with the combination's fields changed; BASE's LoRAs stay."""
     # 3. The grid.
     for model, loras_of_model in LORAS.items():
-        resolution = BASE.resolution if model == "2.1" else None  # 2511 rejects a resolution
+        resolution = BASE.resolution if model != "2511" else None  # 2511 rejects a resolution
         for lightning, loras in itertools.product(LIGHTNING if model == "2511" else [None], choices(loras_of_model)):
             yield dataclasses.replace(BASE, prompt=prompt(loras), model=model, lightning=lightning,
                                       resolution=resolution, lora=[*BASE.lora, *loras], into=folder(model, loras))

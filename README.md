@@ -2,7 +2,7 @@
 
 Edit images and make short clips with ComfyUI on this machine, from the command line:
 
-- `img2img.py` — images + prompt → a new image (Qwen-Image-Edit-2511, or Qwen-Image-2.1)
+- `img2img.py` — images + prompt → a new image (Qwen-Image-Edit-2511, Qwen-Image-2.1, or Qwen-Image-2.1-Turbo)
 - `img2vid.py` — one image + prompt → a short clip (Wan 2.2, or MiniMax H3 with sound)
 - `rope` / `rope-gui` — the library every input and result goes into, with the recipe that made it
 - `rope-queue` — the queue that starts ComfyUI and runs the jobs one by one
@@ -37,6 +37,7 @@ Optional, when you want them:
 ```bash
 uv run download_models.py 2511 --lightning 8                       # the 8-step Lightning LoRA (img2img.py --lightning 8)
 uv run download_models.py 2511 --skin-loras edit-skin skin-fix     # skin LoRAs; skin-fix needs $CIVITAI_TOKEN
+uv run download_models.py 2.1 --q21-variant turbo                  # Qwen-Image-2.1-Turbo, 7 GB (img2img.py -m 2.1-turbo)
 uv run download_models.py 2.1 --prompt-enhancer i2i                # 2.1's prompt enhancer (img2img.py --enhance)
 uv run download_models.py --list                                   # every file it knows, with sizes
 uv run download_models.py all --dry-run                            # only the plan
@@ -95,6 +96,7 @@ rope-queue stop
 ./img2img.py photo.jpg "把背景換成黃昏的海邊"
 ./img2img.py person.png shirt.png "讓圖1的人穿上圖2的襯衫" -n 4      # several images: 圖1, 圖2 in order; 4 results
 ./img2img.py photo.jpg "turn this into a watercolor painting" -m 2.1
+./img2img.py photo.jpg "turn this into a watercolor painting" -m 2.1-turbo      # Qwen-Image-2.1-Turbo: 8 steps where 2.1 takes 25
 ./img2img.py photo.jpg "..." -s 42 --into trips/京都 --tag 夕陽         # fixed seed, into a rope folder, tagged
 ./img2img.py @3fa9c1 "把天空換成星空"                                   # an image already in rope as the input
 ```
@@ -105,7 +107,7 @@ Images first, the prompt last. The first image sets the output size. Prompts can
 
 | Option | Meaning |
 |---|---|
-| `-m 2511\|2.1` | The model (default 2511) |
+| `-m 2511\|2.1\|2.1-turbo` | The model (default 2511); `2.1-turbo` is Qwen-Image-2.1-Turbo, always 8 steps |
 | `-n N` | Make N images, seeds going up by one |
 | `-s SEED` | The first seed (default: random). The same inputs, settings and seed give the same image again, from ComfyUI's cache; `--fresh` computes it anew |
 | `--lightning 4\|8\|off` | 2511: the 4-step LoRA (default), the 8-step one, or the full model at 40 steps (much slower, better) |
@@ -113,7 +115,7 @@ Images first, the prompt last. The first image sets the output size. Prompts can
 | `--into FOLDER`, `--tag TAG`, `--note TEXT` | Where the results go in rope, their tags (repeat `--tag`), a note |
 | `--dry-run` | Only print the workflow JSON |
 
-`./img2img.py --help` lists them all (`--steps`, `--cfg`, `--negative`, `--resolution` and `--enhance` for 2.1, …).
+`./img2img.py --help` lists them all (`--steps`, `--cfg`, `--negative`, `--resolution` and `--enhance` for 2.1 and 2.1-turbo, …).
 
 A missing model file is reported with the download command, and the request is skipped. Results are named `<time>_<input>_<model>_s<seed>`.
 

@@ -17,6 +17,7 @@ Examples:
     ./download_models.py all --prompt-enhancer i2i      # both models, plus 2.1's i2i prompt enhancer
     ./download_models.py all --limit-rate 5M            # cap at 5 MiB/s (k/M/G suffix, 1024-based)
     ./download_models.py 2.1 --q21-precision bf16 --only diffusion
+    ./download_models.py 2.1 --q21-variant turbo        # Qwen-Image-2.1-Turbo (img2img.py -m 2.1-turbo), 7 GB next to 2.1's files
     ./download_models.py 2511 --skin-loras edit-skin skin-fix --only lora   # skin LoRAs; skin-fix needs $CIVITAI_TOKEN
     ./download_models.py wan                            # Wan 2.2 image-to-video, 14B fp8 + the 4-step LoRAs
     ./download_models.py wan --wan-task ti2v            # the 5B hybrid model instead (one file, 10 GB)
@@ -458,7 +459,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     g.add_argument("--q21-precision", choices=["int8", "bf16"], default="int8",
                    help="DiT + Qwen3-VL encoder precision (default int8: 7.3 + 9.4 GB; bf16: 14.2 + 17.5 GB)")
     g.add_argument("--q21-variant", choices=["base", "turbo"], default="base",
-                   help="base model (templates' default) or the distilled turbo model")
+                   help="which diffusion model: base (default), or turbo, Qwen-Image-2.1-Turbo, the 8-step "
+                        "distillation that img2img.py -m 2.1-turbo runs; the encoder and the VAE are the same files")
     g.add_argument("--turbo-lora", action="store_true", help="also fetch the 0.9 GB turbo LoRA for the base model")
     g.add_argument("--prompt-enhancer", nargs="*", choices=["i2i", "t2i"], default=[],
                    help="optional Qwen3.5-9B prompt-enhancer encoders (9.5 GB each) the templates can use")
